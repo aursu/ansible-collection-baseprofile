@@ -7,3 +7,4 @@ landed. Not part of the published collection (`build_ignore`).
 | # | Release | Subject |
 |---|---|---|
 | [01](01-kernel-cleanup.md) | 1.0.0 | `kernel_cleanup`: old kernels removed by a retention policy |
+| [02](02-sysctl-file.md) | 1.1.0 | `sysctl_file`: one sysctl.d file owned whole, the running kernel held to it |

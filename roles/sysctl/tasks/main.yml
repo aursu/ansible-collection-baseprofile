@@ -1,0 +1,10 @@
+---
+- name: Kernel parameter files
+  aursu.baseprofile.sysctl_file:
+    name: "{{ item.key }}"
+    reason: "{{ item.value.reason | default('') }}"
+    settings: "{{ item.value.settings | default(omit) }}"
+    state: "{{ item.value.state | default('present') }}"
+  loop: "{{ sysctl_files | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"

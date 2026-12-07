@@ -1,0 +1,18 @@
+---
+galaxy_info:
+  author: Alexander Ursu
+  description: Kernel parameters in /etc/sysctl.d, each file owned whole, the running kernel held to it.
+  license: MIT
+  min_ansible_version: "2.15"
+  platforms:
+    - name: Ubuntu
+      versions: ["jammy", "noble"]
+    - name: Debian
+      versions: ["bookworm"]
+    - name: EL
+      versions: ["9", "10"]
+  galaxy_tags:
+    - sysctl
+    - kernel
+    - linux
+dependencies: []

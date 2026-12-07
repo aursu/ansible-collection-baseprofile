@@ -83,7 +83,7 @@ jobs:
           ANSIBLE_COLLECTIONS_PATH: ${{ github.workspace }}
         run: |
           set -e
-          for m in kernel_cleanup; do
+          for m in kernel_cleanup sysctl_file; do
             ansible-doc "aursu.baseprofile.${m}" >/dev/null
             echo "aursu.baseprofile.${m}: OK"
           done
