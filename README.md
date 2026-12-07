@@ -11,11 +11,13 @@ reads the state it needs itself, at the moment it acts, through `aursu.general`'
 |---|---|---|
 | module | `kernel_cleanup` | Remove old kernels by policy: `latest_only` or `keep_last: N`, always keeping the running one; verifies after purging. |
 | role | `kernel_cleanup` | Thin wrapper: `kernel_cleanup_latest_only`, `kernel_cleanup_keep_last`. See `roles/kernel_cleanup/README.md`. |
+| module | `sysctl_file` | One file in `/etc/sysctl.d` owned whole; the running kernel held to it through `/proc/sys`, only differing parameters written and read back. |
+| role | `sysctl` | Loop over `sysctl_files`. See `roles/sysctl/README.md`. |
 
 ## Requirements
 
 - `aursu.general >= 1.8.0` (declared in `galaxy.yml`).
-- Debian or Ubuntu for `kernel_cleanup`.
+- Debian or Ubuntu for `kernel_cleanup`; any Linux for `sysctl_file`.
 
 ## Testing
 

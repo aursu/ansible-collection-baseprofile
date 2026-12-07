@@ -1,12 +1,13 @@
 namespace: aursu
 name: baseprofile
-version: 1.0.0
+version: 1.1.0
 readme: README.md
 authors:
   - Alexander Ursu <alexander.ursu@gmail.com>
 description: >
   Base host configuration that changes state - the counterpart of the read-only
-  facts collection aursu.general. First content: removal of old kernels by policy.
+  facts collection aursu.general: removal of old kernels by policy, kernel
+  parameters in /etc/sysctl.d.
 license: MIT
 license_file: ''
 tags:
@@ -14,6 +15,7 @@ tags:
   - linux
   - system
   - baseprofile
+  - sysctl
 dependencies:
   aursu.general: ">=1.8.0"
 repository: https://github.com/aursu/ansible-collection-baseprofile.git

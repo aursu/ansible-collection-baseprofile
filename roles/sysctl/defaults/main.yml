@@ -1,0 +1,10 @@
+---
+# Files in /etc/sysctl.d, each owned whole by the module sysctl_file, and the
+# running kernel held to them. The file name is the key; `reason` becomes its
+# comment; `state: absent` removes the file.
+#   sysctl_files:
+#     60-inotify.conf:
+#       reason: Why these values.
+#       settings:
+#         fs.inotify.max_user_instances: 512
+sysctl_files: {}
