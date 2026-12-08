@@ -1,0 +1,14 @@
+---
+argument_specs:
+  main:
+    short_description: Own /etc/sysctl.d files and reconcile live kernel parameters
+    description:
+      - Loops over O(sysctl_files) and invokes M(aursu.baseprofile.sysctl_file) for each
+        configuration file entry.
+    options:
+      sysctl_files:
+        type: dict
+        default: {}
+        description:
+          - Mapping of C(/etc/sysctl.d) file names to dictionaries containing C(reason),
+            C(settings), and optional C(state) (C(present) or C(absent)).

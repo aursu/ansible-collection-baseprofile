@@ -1,0 +1,120 @@
+---
+- name: Integration test for aursu.baseprofile.sysctl role and sysctl_file module
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    live_param: fs.inotify.max_user_instances
+    test_file_name: 99-baseprofile-integration-test.conf
+  tasks:
+    - name: Read current live kernel parameter value from /proc/sys
+      ansible.builtin.slurp:
+        src: /proc/sys/fs/inotify/max_user_instances
+      register: live_param_raw
+
+    - name: Compute live and drifted test values
+      ansible.builtin.set_fact:
+        live_param_value: "{{ (live_param_raw.content | b64decode | trim) | int }}"
+        drifted_param_value: "{{ ((live_param_raw.content | b64decode | trim) | int) + 1 }}"
+
+    - name: Verify check mode detects drift against live /proc/sys
+      aursu.baseprofile.sysctl_file:
+        name: "{{ test_file_name }}"
+        reason: Integration test check mode against real /proc/sys.
+        settings:
+          fs.inotify.max_user_instances: "{{ drifted_param_value }}"
+      check_mode: true
+      register: sysctl_check
+
+    - name: Assert check mode reported file change and running kernel drift
+      ansible.builtin.assert:
+        that:
+          - sysctl_check.changed
+          - sysctl_check.file_changed
+          - sysctl_check.changed_keys == ['fs.inotify.max_user_instances']
+
+    - name: Verify unknown kernel parameter fails before writing
+      aursu.baseprofile.sysctl_file:
+        name: "{{ test_file_name }}"
+        settings:
+          fs.inotify.nonexistent_integration_key: 1
+      check_mode: true
+      ignore_errors: true
+      register: sysctl_unknown
+
+    - name: Assert unknown parameter failed cleanly
+      ansible.builtin.assert:
+        that:
+          - sysctl_unknown is failed
+          - "'nonexistent_integration_key' in sysctl_unknown.msg"
+
+    - name: Verify invalid file name fails validation
+      aursu.baseprofile.sysctl_file:
+        name: ../escape.conf
+        settings:
+          fs.inotify.max_user_instances: "{{ live_param_value }}"
+      ignore_errors: true
+      register: sysctl_bad_name
+
+    - name: Assert bad file name failed validation
+      ansible.builtin.assert:
+        that:
+          - sysctl_bad_name is failed
+          - "'plain file name' in sysctl_bad_name.msg"
+
+    - name: Exercise sysctl role in check mode with empty sysctl_files
+      ansible.builtin.include_role:
+        name: aursu.baseprofile.sysctl
+      vars:
+        sysctl_files: {}
+
+    - name: Run full /etc/sysctl.d write, idempotency, and cleanup when writable
+      when: test_write_sysctl_d | default(false) | bool
+      block:
+        - name: Create sysctl file via role with current live kernel value
+          ansible.builtin.include_role:
+            name: aursu.baseprofile.sysctl
+          vars:
+            sysctl_files:
+              99-baseprofile-integration-test.conf:
+                reason: Integration test verifying role file creation and ownership.
+                settings:
+                  fs.inotify.max_user_instances: "{{ live_param_value }}"
+
+        - name: Verify second run with same settings is idempotent
+          aursu.baseprofile.sysctl_file:
+            name: "{{ test_file_name }}"
+            reason: Integration test verifying role file creation and ownership.
+            settings:
+              fs.inotify.max_user_instances: "{{ live_param_value }}"
+          register: sysctl_second
+
+        - name: Assert second run changed nothing
+          ansible.builtin.assert:
+            that:
+              - not sysctl_second.changed
+              - not sysctl_second.file_changed
+              - sysctl_second.changed_keys == []
+
+        - name: Verify comment-only update rewrites file without kernel writes
+          aursu.baseprofile.sysctl_file:
+            name: "{{ test_file_name }}"
+            reason: Updated comment during integration test.
+            settings:
+              fs.inotify.max_user_instances: "{{ live_param_value }}"
+          register: sysctl_comment
+
+        - name: Assert only file changed on comment update
+          ansible.builtin.assert:
+            that:
+              - sysctl_comment.changed
+              - sysctl_comment.file_changed
+              - sysctl_comment.changed_keys == []
+      always:
+        - name: Remove integration test file via role
+          ansible.builtin.include_role:
+            name: aursu.baseprofile.sysctl
+          vars:
+            sysctl_files:
+              99-baseprofile-integration-test.conf:
+                state: absent

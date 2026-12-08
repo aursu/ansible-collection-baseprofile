@@ -12,7 +12,7 @@ on:
 # (whose module_utils/kernels.py the modules import) is installed next to it.
 jobs:
   unit:
-    name: unit tests
+    name: unit and functional tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -29,11 +29,35 @@ jobs:
       - name: Install aursu.general next to this collection
         run: ansible-galaxy collection install "aursu.general:==1.8.0" -p "${GITHUB_WORKSPACE}"
 
-      - name: Unit tests
+      - name: Unit and functional tests
         working-directory: ansible_collections/aursu/baseprofile
         env:
           PYTHONPATH: ${{ github.workspace }}
-        run: python -m pytest tests/unit -q
+        run: python -m pytest tests/unit tests/functional -q
+
+  integration:
+    name: integration tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: ansible_collections/aursu/baseprofile
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install ansible-core and pytest
+        run: pip install --disable-pip-version-check ansible-core pytest
+
+      - name: Install aursu.general next to this collection
+        run: ansible-galaxy collection install "aursu.general:==1.8.0" -p "${GITHUB_WORKSPACE}"
+
+      - name: Integration tests (ansible-playbook)
+        working-directory: ansible_collections/aursu/baseprofile
+        env:
+          ANSIBLE_COLLECTIONS_PATH: ${{ github.workspace }}
+        run: python -m pytest tests/integration -v
 
   lint:
     name: ansible-lint
@@ -60,7 +84,7 @@ jobs:
         run: ansible-lint roles/
 
   docs:
-    name: module documentation
+    name: module and role documentation
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -76,14 +100,18 @@ jobs:
           pip install --disable-pip-version-check ansible-core
           ansible-galaxy collection install "aursu.general:==1.8.0" -p "${GITHUB_WORKSPACE}"
 
-      # A YAML error in DOCUMENTATION is invisible until ansible-doc parses it,
-      # the same way the Galaxy importer does.
-      - name: ansible-doc renders every module
+      # A YAML error in DOCUMENTATION or argument_specs is invisible until
+      # ansible-doc parses it, the same way the Galaxy importer does.
+      - name: ansible-doc renders every module and role
         env:
           ANSIBLE_COLLECTIONS_PATH: ${{ github.workspace }}
         run: |
           set -e
           for m in kernel_cleanup sysctl_file; do
             ansible-doc "aursu.baseprofile.${m}" >/dev/null
-            echo "aursu.baseprofile.${m}: OK"
+            echo "module aursu.baseprofile.${m}: OK"
+          done
+          for r in kernel_cleanup sysctl; do
+            ansible-doc -t role "aursu.baseprofile.${r}" >/dev/null
+            echo "role aursu.baseprofile.${r}: OK"
           done

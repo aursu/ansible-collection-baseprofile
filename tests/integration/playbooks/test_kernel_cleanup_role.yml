@@ -1,0 +1,64 @@
+---
+- name: Integration test for aursu.baseprofile.kernel_cleanup module and role
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    test_boot_dir: "{{ boot_dir }}"
+  tasks:
+    - name: Run kernel_cleanup in check mode via module
+      aursu.baseprofile.kernel_cleanup:
+        keep_last: 2
+        boot_dir: "{{ test_boot_dir }}"
+      check_mode: true
+      register: check_run
+
+    - name: Verify check mode planned two removals without mutating
+      ansible.builtin.assert:
+        that:
+          - check_run.changed
+          - check_run.removed == ['6.17.0-14', '6.17.0-20']
+          - check_run.kept == ['6.17.0-35', '7.0.0-43']
+          - check_run.boot_bytes_freed == 3072
+
+    - name: Apply kernel_cleanup via role
+      ansible.builtin.include_role:
+        name: aursu.baseprofile.kernel_cleanup
+      vars:
+        kernel_cleanup_keep_last: 2
+        kernel_cleanup_boot_dir: "{{ test_boot_dir }}"
+
+    - name: Verify role registered expected cleanup result
+      ansible.builtin.assert:
+        that:
+          - kernel_cleanup_result.changed
+          - kernel_cleanup_result.removed == ['6.17.0-14', '6.17.0-20']
+          - kernel_cleanup_result.kept == ['6.17.0-35', '7.0.0-43']
+          - kernel_cleanup_result.boot_bytes_freed == 3072
+
+    - name: Re-run kernel_cleanup role to verify idempotency
+      ansible.builtin.include_role:
+        name: aursu.baseprofile.kernel_cleanup
+      vars:
+        kernel_cleanup_keep_last: 2
+        kernel_cleanup_boot_dir: "{{ test_boot_dir }}"
+
+    - name: Verify idempotent second run made no changes
+      ansible.builtin.assert:
+        that:
+          - not kernel_cleanup_result.changed
+          - kernel_cleanup_result.removed == []
+          - kernel_cleanup_result.kept == ['6.17.0-35', '7.0.0-43']
+
+    - name: Verify invalid keep_last fails gracefully
+      aursu.baseprofile.kernel_cleanup:
+        keep_last: 0
+        boot_dir: "{{ test_boot_dir }}"
+      ignore_errors: true
+      register: invalid_run
+
+    - name: Assert failure message mentions keep_last
+      ansible.builtin.assert:
+        that:
+          - invalid_run is failed
+          - "'keep_last' in invalid_run.msg"

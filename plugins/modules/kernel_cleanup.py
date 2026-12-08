@@ -89,80 +89,59 @@ boot_bytes_freed:
 """
 
 from ansible.module_utils.basic import AnsibleModule
-from ansible_collections.aursu.general.plugins.module_utils.kernels import DebianKernelInventory
+from ansible_collections.aursu.baseprofile.plugins.module_utils.base import (
+    AnsibleCommandRunner,
+    BaseModule,
+    C_LOCALE_ENV,
+)
+from ansible_collections.aursu.baseprofile.plugins.module_utils.kernel_cleanup import (
+    AptPackagePurger,
+    DebianKernelInventoryReader,
+    KernelCleanupService,
+    RetentionPolicy,
+)
 
 
-class RetentionPolicy:
-    """Which kernels to keep: the newest N with an image, and the running one."""
+class KernelCleanupModule(BaseModule):
+    """Ansible module adapter for kernel retention cleanup."""
 
-    def __init__(self, latest_only, keep_last):
-        if not latest_only and keep_last < 1:
-            raise ValueError('keep_last must be at least 1, got %d' % keep_last)
-        self.keep_count = 1 if latest_only else keep_last
+    ARGUMENT_SPEC = {
+        'latest_only': {'type': 'bool', 'default': False},
+        'keep_last': {'type': 'int', 'default': 2},
+        'boot_dir': {'type': 'path', 'default': '/boot'},
+    }
 
-    def plan(self, kernels):
-        """Split an oldest-first inventory into (kept, removed)."""
-        bootable = [kernel for kernel in kernels if kernel['releases']]
-        if not bootable:
-            return list(kernels), []
-        keep = {kernel['version'] for kernel in bootable[-self.keep_count:]}
-        keep.update(kernel['version'] for kernel in kernels if kernel['running'])
-        kept = [kernel for kernel in kernels if kernel['version'] in keep]
-        removed = [kernel for kernel in kernels if kernel['version'] not in keep]
-        return kept, removed
-
-
-class KernelCleanup:
-    """Reads the installed kernels, applies the policy, purges, verifies."""
-
-    def __init__(self, module):
-        self.module = module
-        self.inventory = DebianKernelInventory(module, boot_dir=module.params['boot_dir'])
-        try:
-            self.policy = RetentionPolicy(module.params['latest_only'], module.params['keep_last'])
-        except ValueError as error:
-            module.fail_json(msg=str(error))
-
-    def purge(self, packages):
-        command = [self.module.get_bin_path('apt-get', required=True), '-y', 'purge'] + packages
-        rc, out, err = self.module.run_command(command, environ_update={'DEBIAN_FRONTEND': 'noninteractive'})
-        if rc != 0:
-            self.module.fail_json(msg='apt-get purge failed', rc=rc, stdout=out, stderr=err, packages=packages)
-
-    def verify(self, removed):
-        still = sorted({kernel['version'] for kernel in self.inventory.collect()}
-                       & {kernel['version'] for kernel in removed})
-        if still:
-            self.module.fail_json(msg='kernels still installed after purge: %s' % ', '.join(still))
-
-    def run(self):
-        kept, removed = self.policy.plan(self.inventory.collect())
-        packages = sorted(package for kernel in removed for package in kernel['packages'])
-        if removed and not self.module.check_mode:
-            self.purge(packages)
-            self.verify(removed)
-        self.module.exit_json(
-            changed=bool(removed),
-            kept=[kernel['version'] for kernel in kept],
-            removed=[kernel['version'] for kernel in removed],
-            removed_packages=packages,
-            boot_bytes_freed=sum(kernel['boot_bytes'] for kernel in removed),
+    def execute(self):
+        params = self.module.params
+        policy = RetentionPolicy(
+            latest_only=params['latest_only'],
+            keep_last=params['keep_last'],
         )
+        inventory = DebianKernelInventoryReader(
+            self.module,
+            boot_dir=params['boot_dir'],
+        )
+        purger = AptPackagePurger(AnsibleCommandRunner(self.module))
+        service = KernelCleanupService(
+            policy=policy,
+            inventory=inventory,
+            purger=purger,
+        )
+        plan = service.execute(check_mode=self.module.check_mode)
+        return plan.to_result_dict()
+
+
+# Backward-compatible alias for direct imports.
+KernelCleanup = KernelCleanupModule
 
 
 def main():
     module = AnsibleModule(
-        argument_spec=dict(
-            latest_only=dict(type='bool', default=False),
-            keep_last=dict(type='int', default=2),
-            boot_dir=dict(type='path', default='/boot'),
-        ),
+        argument_spec=KernelCleanupModule.ARGUMENT_SPEC,
         supports_check_mode=True,
     )
-    module.run_command_environ_update = {
-        'LANG': 'C', 'LC_ALL': 'C', 'LC_MESSAGES': 'C', 'LC_CTYPE': 'C',
-    }
-    KernelCleanup(module).run()
+    module.run_command_environ_update = dict(C_LOCALE_ENV)
+    KernelCleanupModule(module).run()
 
 
 if __name__ == '__main__':

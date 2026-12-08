@@ -38,14 +38,14 @@ jobs:
       - name: Install the test toolchain
         run: pip install --disable-pip-version-check pytest
 
-      - name: Unit tests
+      - name: Unit and functional tests
         env:
           PYTHONPATH: ${{ runner.temp }}/collections
         run: |
           mkdir -p "${RUNNER_TEMP}/collections/ansible_collections/aursu"
           ln -s "${GITHUB_WORKSPACE}" "${RUNNER_TEMP}/collections/ansible_collections/aursu/baseprofile"
           ansible-galaxy collection install "aursu.general:==1.8.0" -p "${RUNNER_TEMP}/collections"
-          python -m pytest tests/unit -q
+          python -m pytest tests/unit tests/functional -q
 
       - name: Build
         run: ansible-galaxy collection build --output-path dist/

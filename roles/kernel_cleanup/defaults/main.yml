@@ -3,3 +3,5 @@
 kernel_cleanup_latest_only: false
 # Otherwise keep this many newest kernels (and the running one).
 kernel_cleanup_keep_last: 2
+# Directory holding kernel images, used to report freed bytes.
+kernel_cleanup_boot_dir: /boot

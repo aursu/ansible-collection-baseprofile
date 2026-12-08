@@ -21,9 +21,13 @@ Exit codes: ``0`` clean, ``1`` a guard refused the release, ``2`` the check coul
 not run (bad arguments, unreadable or malformed ``galaxy.yml``).
 """
 
+from abc import ABC, abstractmethod
 import argparse
+from dataclasses import dataclass
+from enum import IntEnum
 import os
 import sys
+from typing import Callable, Optional, Sequence, TextIO
 import urllib.error
 import urllib.request
 
@@ -32,224 +36,332 @@ VERSION_URL = (
     "/collections/index/{namespace}/{name}/versions/{version}/"
 )
 
-ON_ACTIONS = os.environ.get("GITHUB_ACTIONS") == "true"
 
-EXIT_OK = 0
-EXIT_REFUSED = 1
-EXIT_CANNOT_RUN = 2
+class ExitCode(IntEnum):
+    """Structured process exit codes for release pre-flight checks."""
 
-
-def _emit(level, message):
-    """Write a message as a workflow annotation on Actions, plain text elsewhere.
-
-    The script is meant to be run by hand before tagging as well as in CI, and
-    ``::error::`` lines are noise in a terminal.
-    """
-    stream = sys.stdout if level == "notice" else sys.stderr
-    if ON_ACTIONS and level in ("error", "warning"):
-        stream.write("::%s::%s\n" % (level, message))
-    else:
-        prefix = {"error": "ERROR: ", "warning": "WARNING: "}.get(level, "")
-        stream.write("%s%s\n" % (prefix, message))
-    stream.flush()
+    OK = 0
+    REFUSED = 1
+    CANNOT_RUN = 2
 
 
-def error(message):
-    _emit("error", message)
+EXIT_OK = int(ExitCode.OK)
+EXIT_REFUSED = int(ExitCode.REFUSED)
+EXIT_CANNOT_RUN = int(ExitCode.CANNOT_RUN)
 
 
-def warn(message):
-    _emit("warning", message)
+class PreflightCannotRunError(Exception):
+    """Raised when pre-flight cannot execute due to missing tools or bad input."""
 
 
-def info(message):
-    _emit("notice", message)
+class Reporter:
+    """Formats messages as GitHub Actions annotations in CI or plain text locally."""
 
-
-def load_galaxy_metadata(path):
-    """Return (namespace, name, version) from galaxy.yml.
-
-    Parsed as YAML rather than matched with a regex: ``version: "1.7.0"`` is valid
-    and quite common, and a pattern that reads the quotes as part of the value
-    compares unequal to every tag and fails a release that was correct.
-    """
-    try:
-        import yaml
-    except ImportError:
-        error("PyYAML is required: pip install ansible-core")
-        raise SystemExit(EXIT_CANNOT_RUN)
-
-    try:
-        with open(path, "r", encoding="utf-8") as handle:
-            data = yaml.safe_load(handle)
-    except (IOError, OSError) as exc:
-        error("Could not read %s: %s" % (path, exc))
-        raise SystemExit(EXIT_CANNOT_RUN)
-    except yaml.YAMLError as exc:
-        error("%s is not valid YAML: %s" % (path, exc))
-        raise SystemExit(EXIT_CANNOT_RUN)
-
-    if not isinstance(data, dict):
-        error("%s does not contain a mapping." % path)
-        raise SystemExit(EXIT_CANNOT_RUN)
-
-    missing = [key for key in ("namespace", "name", "version") if not data.get(key)]
-    if missing:
-        error("%s is missing required key(s): %s" % (path, ", ".join(missing)))
-        raise SystemExit(EXIT_CANNOT_RUN)
-
-    # A YAML scalar like 1.7 loads as a float and 1 as an int. Both are invalid
-    # versions, and str() on them would quietly produce a plausible string.
-    version = data["version"]
-    if not isinstance(version, str):
-        error(
-            "version in %s is %s (%r), not a string. Quote it: version: \"%s\"."
-            % (path, type(version).__name__, version, version)
+    def __init__(
+        self,
+        github_actions: Optional[bool] = None,
+        stdout: Optional[TextIO] = None,
+        stderr: Optional[TextIO] = None,
+    ) -> None:
+        self._github_actions = (
+            os.environ.get("GITHUB_ACTIONS") == "true"
+            if github_actions is None
+            else github_actions
         )
-        raise SystemExit(EXIT_CANNOT_RUN)
+        self._stdout = stdout or sys.stdout
+        self._stderr = stderr or sys.stderr
 
-    return str(data["namespace"]), str(data["name"]), version
+    def _emit(self, level: str, message: str) -> None:
+        stream = self._stdout if level == "notice" else self._stderr
+        if self._github_actions and level in ("error", "warning"):
+            stream.write("::%s::%s\n" % (level, message))
+        else:
+            prefix = {"error": "ERROR: ", "warning": "WARNING: "}.get(level, "")
+            stream.write("%s%s\n" % (prefix, message))
+        stream.flush()
+
+    def error(self, message: str) -> None:
+        self._emit("error", message)
+
+    def warn(self, message: str) -> None:
+        self._emit("warning", message)
+
+    def info(self, message: str) -> None:
+        self._emit("notice", message)
 
 
-def check_semver(version):
-    """Refuse a version Galaxy's importer would reject after the upload.
+@dataclass(frozen=True)
+class GalaxyMetadata:
+    """Collection identity parsed from galaxy.yml."""
 
-    ``ansible-galaxy collection build`` does not check this - it will happily
-    produce ``aursu-probe-not-a-version.tar.gz`` - so the rejection lands at
-    import, which is after the upload and therefore after the tag is spent.
+    namespace: str
+    name: str
+    version: str
 
-    Validated with ansible-core's own ``SemanticVersion`` rather than a local
-    pattern: it is the class Galaxy's dependency resolver uses, so it is by
-    definition the same notion of "valid" that will judge the upload.
-    """
-    try:
-        from ansible.utils.version import SemanticVersion
-    except ImportError:
-        error("ansible-core is required: pip install ansible-core")
-        raise SystemExit(EXIT_CANNOT_RUN)
+    @property
+    def fqcn(self) -> str:
+        return "%s.%s" % (self.namespace, self.name)
 
-    # SemanticVersion("") constructs an empty object instead of raising, so the
-    # empty case is checked here rather than relying on the exception.
-    if version:
+    @classmethod
+    def from_file(cls, path: str) -> "GalaxyMetadata":
+        """Load and validate (namespace, name, version) from a galaxy.yml file."""
         try:
-            SemanticVersion(version)
-            info("Version %s is valid semver." % version)
-            return True
-        except ValueError:
-            pass
+            import yaml
+        except ImportError as exc:
+            raise PreflightCannotRunError(
+                "PyYAML is required: pip install ansible-core"
+            ) from exc
 
-    error(
-        "Version %r in galaxy.yml is not valid semantic versioning. "
-        "Galaxy rejects it at import, after the tag is already spent." % version
-    )
-    return False
+        try:
+            with open(path, "r", encoding="utf-8") as handle:
+                data = yaml.safe_load(handle)
+        except (IOError, OSError) as exc:
+            raise PreflightCannotRunError("Could not read %s: %s" % (path, exc)) from exc
+        except yaml.YAMLError as exc:
+            raise PreflightCannotRunError("%s is not valid YAML: %s" % (path, exc)) from exc
 
+        if not isinstance(data, dict):
+            raise PreflightCannotRunError("%s does not contain a mapping." % path)
 
-def check_tag_matches(tag, version):
-    """Refuse a tag that names a different version than galaxy.yml declares.
+        missing = [key for key in ("namespace", "name", "version") if not data.get(key)]
+        if missing:
+            raise PreflightCannotRunError(
+                "%s is missing required key(s): %s" % (path, ", ".join(missing))
+            )
 
-    A leading ``v`` is stripped, so both ``v1.7.0`` and ``1.7.0`` are accepted.
-    """
-    if tag is None:
-        info("No tag given and GITHUB_REF_NAME is unset; skipping the tag check.")
-        return True
+        # A YAML scalar like 1.7 loads as a float and 1 as an int. Both are invalid
+        # versions, and str() on them would quietly produce a plausible string.
+        version = data["version"]
+        if not isinstance(version, str):
+            raise PreflightCannotRunError(
+                'version in %s is %s (%r), not a string. Quote it: version: "%s".'
+                % (path, type(version).__name__, version, version)
+            )
 
-    stripped = tag[1:] if tag.startswith("v") else tag
-    info("tag=%s (version %s) galaxy.yml=%s" % (tag, stripped, version))
-    if stripped == version:
-        return True
-
-    error("Tag %s does not match the galaxy.yml version %s." % (tag, version))
-    error("Bump galaxy.yml and re-tag, or tag v%s." % version)
-    return False
-
-
-def galaxy_status(namespace, name, version, timeout):
-    """Return Galaxy's HTTP status for this exact version, or None if unreachable."""
-    url = VERSION_URL.format(namespace=namespace, name=name, version=version)
-    request = urllib.request.Request(url, method="GET")
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            return response.status
-    except urllib.error.HTTPError as exc:
-        # 404 is the answer we want and arrives as an exception, not a result.
-        return exc.code
-    except (urllib.error.URLError, OSError) as exc:
-        warn("Could not reach Galaxy (%s)." % exc)
-        return None
+        return cls(
+            namespace=str(data["namespace"]),
+            name=str(data["name"]),
+            version=version,
+        )
 
 
-def check_not_published(namespace, name, version, timeout):
-    """Refuse a version Galaxy already holds.
+class GalaxyApiClient:
+    """HTTP client querying Ansible Galaxy's collection version endpoint."""
 
-    This is not hypothetical. 1.5.0 was published on 2026-02-04 from a working
-    tree whose galaxy.yml bump was never committed, so the repository claimed
-    1.4.0 for seven months while Galaxy served 1.5.0. The next release attempt
-    collided, and the only remedy was to renumber.
-    """
-    code = galaxy_status(namespace, name, version, timeout)
+    def __init__(
+        self,
+        url_template: str = VERSION_URL,
+        opener: Optional[Callable[..., object]] = None,
+    ) -> None:
+        self._url_template = url_template
+        self._opener = opener or urllib.request.urlopen
 
-    if code == 404:
-        info("Galaxy does not hold %s.%s %s yet." % (namespace, name, version))
-        return True
+    def version_url(self, metadata: GalaxyMetadata) -> str:
+        return self._url_template.format(
+            namespace=metadata.namespace,
+            name=metadata.name,
+            version=metadata.version,
+        )
 
-    if code == 200:
-        error("%s.%s %s is already published on Galaxy." % (namespace, name, version))
-        error("Galaxy will not accept it again. Bump galaxy.yml and re-tag.")
+    def fetch_status(
+        self,
+        metadata: GalaxyMetadata,
+        timeout: float,
+        reporter: Reporter,
+    ) -> Optional[int]:
+        """Return Galaxy's HTTP status for this exact version, or None if unreachable."""
+        request = urllib.request.Request(self.version_url(metadata), method="GET")
+        try:
+            with self._opener(request, timeout=timeout) as response:
+                return response.status
+        except urllib.error.HTTPError as exc:
+            # 404 is the answer we want and arrives as an exception, not a result.
+            return exc.code
+        except (urllib.error.URLError, OSError) as exc:
+            reporter.warn("Could not reach Galaxy (%s)." % exc)
+            return None
+
+
+class PreflightCheck(ABC):
+    """Abstract release pre-flight check."""
+
+    @abstractmethod
+    def run(self, metadata: GalaxyMetadata, reporter: Reporter) -> bool:
+        """Return True if the check passes, False to refuse the release."""
+
+
+class SemverCheck(PreflightCheck):
+    """Refuses a version that ansible-core's SemanticVersion rejects."""
+
+    def run(self, metadata: GalaxyMetadata, reporter: Reporter) -> bool:
+        try:
+            from ansible.utils.version import SemanticVersion
+        except ImportError as exc:
+            raise PreflightCannotRunError(
+                "ansible-core is required: pip install ansible-core"
+            ) from exc
+
+        version = metadata.version
+        if version:
+            try:
+                SemanticVersion(version)
+                reporter.info("Version %s is valid semver." % version)
+                return True
+            except ValueError:
+                pass
+
+        reporter.error(
+            "Version %r in galaxy.yml is not valid semantic versioning. "
+            "Galaxy rejects it at import, after the tag is already spent." % version
+        )
         return False
 
-    # Anything else is Galaxy being unreachable or unhappy, which is not evidence
-    # that the version is taken. Refusing here would block releases on someone
-    # else's outage; the publish step fails loudly enough if the version is gone.
-    warn(
-        "Could not confirm whether %s.%s %s is published (HTTP %s); continuing."
-        % (namespace, name, version, code)
-    )
-    return True
+
+class TagMatchCheck(PreflightCheck):
+    """Refuses a git tag whose version differs from galaxy.yml."""
+
+    def __init__(self, tag: Optional[str]) -> None:
+        self._tag = tag
+
+    def run(self, metadata: GalaxyMetadata, reporter: Reporter) -> bool:
+        if self._tag is None:
+            reporter.info("No tag given and GITHUB_REF_NAME is unset; skipping the tag check.")
+            return True
+
+        stripped = self._tag[1:] if self._tag.startswith("v") else self._tag
+        reporter.info(
+            "tag=%s (version %s) galaxy.yml=%s" % (self._tag, stripped, metadata.version)
+        )
+        if stripped == metadata.version:
+            return True
+
+        reporter.error(
+            "Tag %s does not match the galaxy.yml version %s."
+            % (self._tag, metadata.version)
+        )
+        reporter.error(
+            "Bump galaxy.yml and re-tag, or tag v%s." % metadata.version
+        )
+        return False
 
 
-def main(argv=None):
-    parser = argparse.ArgumentParser(
-        description="Refuse a collection release that Galaxy cannot undo."
-    )
-    parser.add_argument(
-        "--galaxy-yml",
-        default="galaxy.yml",
-        help="Path to galaxy.yml (default: %(default)s).",
-    )
-    parser.add_argument(
-        "--tag",
-        default=os.environ.get("GITHUB_REF_NAME"),
-        help="Release tag to check against galaxy.yml. Defaults to GITHUB_REF_NAME.",
-    )
-    parser.add_argument(
-        "--timeout",
-        type=float,
-        default=30.0,
-        help="Seconds to wait for Galaxy (default: %(default)s).",
-    )
-    parser.add_argument(
-        "--skip-galaxy",
-        action="store_true",
-        help="Skip the already-published check; do not reach the network.",
-    )
-    args = parser.parse_args(argv)
+class NotPublishedCheck(PreflightCheck):
+    """Refuses a collection version that Galaxy already holds."""
 
-    namespace, name, version = load_galaxy_metadata(args.galaxy_yml)
-    info("Collection %s.%s version %s" % (namespace, name, version))
+    def __init__(self, client: GalaxyApiClient, timeout: float = 30.0) -> None:
+        self._client = client
+        self._timeout = timeout
 
-    # Run every check rather than stopping at the first, so one run reports all
-    # the reasons the release is refused instead of one per attempt.
-    passed = [check_semver(version), check_tag_matches(args.tag, version)]
-    if args.skip_galaxy:
-        info("Skipping the Galaxy already-published check as requested.")
-    else:
-        passed.append(check_not_published(namespace, name, version, args.timeout))
+    def run(self, metadata: GalaxyMetadata, reporter: Reporter) -> bool:
+        code = self._client.fetch_status(metadata, self._timeout, reporter)
 
-    if all(passed):
-        info("Pre-flight passed; %s.%s %s is safe to publish." % (namespace, name, version))
-        return EXIT_OK
-    return EXIT_REFUSED
+        if code == 404:
+            reporter.info(
+                "Galaxy does not hold %s %s yet." % (metadata.fqcn, metadata.version)
+            )
+            return True
+
+        if code == 200:
+            reporter.error(
+                "%s %s is already published on Galaxy." % (metadata.fqcn, metadata.version)
+            )
+            reporter.error("Galaxy will not accept it again. Bump galaxy.yml and re-tag.")
+            return False
+
+        # Anything else is Galaxy being unreachable or unhappy, which is not evidence
+        # that the version is taken. Refusing here would block releases on someone
+        # else's outage; the publish step fails loudly enough if the version is gone.
+        reporter.warn(
+            "Could not confirm whether %s %s is published (HTTP %s); continuing."
+            % (metadata.fqcn, metadata.version, code)
+        )
+        return True
+
+
+class ReleasePreflight:
+    """Runs all release pre-flight checks and summarizes the verdict."""
+
+    def __init__(self, checks: Sequence[PreflightCheck], reporter: Reporter) -> None:
+        self._checks = list(checks)
+        self._reporter = reporter
+
+    def execute(self, metadata: GalaxyMetadata) -> ExitCode:
+        self._reporter.info(
+            "Collection %s version %s" % (metadata.fqcn, metadata.version)
+        )
+        # Run every check rather than stopping at the first, so one run reports all
+        # reasons the release is refused instead of one per attempt.
+        outcomes = [check.run(metadata, self._reporter) for check in self._checks]
+        if all(outcomes):
+            self._reporter.info(
+                "Pre-flight passed; %s %s is safe to publish."
+                % (metadata.fqcn, metadata.version)
+            )
+            return ExitCode.OK
+        return ExitCode.REFUSED
+
+
+class ReleasePreflightCLI:
+    """Command-line entrypoint wiring arguments, checks, and exit codes."""
+
+    def __init__(
+        self,
+        reporter: Optional[Reporter] = None,
+        client: Optional[GalaxyApiClient] = None,
+    ) -> None:
+        self._reporter = reporter or Reporter()
+        self._client = client or GalaxyApiClient()
+
+    @staticmethod
+    def build_parser() -> argparse.ArgumentParser:
+        parser = argparse.ArgumentParser(
+            description="Refuse a collection release that Galaxy cannot undo."
+        )
+        parser.add_argument(
+            "--galaxy-yml",
+            default="galaxy.yml",
+            help="Path to galaxy.yml (default: %(default)s).",
+        )
+        parser.add_argument(
+            "--tag",
+            default=os.environ.get("GITHUB_REF_NAME"),
+            help="Release tag to check against galaxy.yml. Defaults to GITHUB_REF_NAME.",
+        )
+        parser.add_argument(
+            "--timeout",
+            type=float,
+            default=30.0,
+            help="Seconds to wait for Galaxy (default: %(default)s).",
+        )
+        parser.add_argument(
+            "--skip-galaxy",
+            action="store_true",
+            help="Skip the already-published check; do not reach the network.",
+        )
+        return parser
+
+    def run(self, argv: Optional[Sequence[str]] = None) -> int:
+        args = self.build_parser().parse_args(argv)
+        try:
+            metadata = GalaxyMetadata.from_file(args.galaxy_yml)
+            checks: list[PreflightCheck] = [
+                SemverCheck(),
+                TagMatchCheck(args.tag),
+            ]
+            if args.skip_galaxy:
+                self._reporter.info(
+                    "Skipping the Galaxy already-published check as requested."
+                )
+            else:
+                checks.append(NotPublishedCheck(self._client, timeout=args.timeout))
+            return int(ReleasePreflight(checks, self._reporter).execute(metadata))
+        except PreflightCannotRunError as exc:
+            self._reporter.error(str(exc))
+            return int(ExitCode.CANNOT_RUN)
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    return ReleasePreflightCLI().run(argv)
 
 
 if __name__ == "__main__":

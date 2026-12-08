@@ -1,0 +1,25 @@
+---
+argument_specs:
+  main:
+    short_description: Remove old kernels by a retention policy
+    description:
+      - Thin wrapper over M(aursu.baseprofile.kernel_cleanup) that keeps the newest kernels
+        and the running one, and purges packages of all older kernels.
+    options:
+      kernel_cleanup_latest_only:
+        type: bool
+        default: false
+        description:
+          - Keep only the newest kernel (and the running one). Takes precedence over
+            O(kernel_cleanup_keep_last).
+      kernel_cleanup_keep_last:
+        type: int
+        default: 2
+        description:
+          - Number of newest bootable kernels to keep, in addition to the running one.
+          - Ignored when O(kernel_cleanup_latest_only=true).
+      kernel_cleanup_boot_dir:
+        type: path
+        default: /boot
+        description:
+          - Directory holding kernel images; used to measure freed space.

@@ -13,6 +13,7 @@ The running kernel is never removed.
 |---|---|---|
 | `kernel_cleanup_latest_only` | `false` | Keep only the newest kernel and the running one. Wins over `keep_last`. |
 | `kernel_cleanup_keep_last` | `2` | Otherwise keep this many newest kernels, plus the running one. |
+| `kernel_cleanup_boot_dir` | `/boot` | Directory holding kernel images; used to report freed space. |
 
 ## Sizing
 
